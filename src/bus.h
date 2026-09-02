@@ -1,0 +1,26 @@
+#ifndef _BUS_H
+#define _BUS_H
+
+#include <stdint.h>
+
+#include "input.h"
+#include "mapper.h"
+
+#define RAM_SIZE 2048
+
+struct bus {
+    uint8_t ram[RAM_SIZE];
+
+    struct mapper* mapper;
+
+    struct input input1;
+    struct input input2;
+    // TODO: ppu
+    // TODO: apu
+};
+
+void bus_init(struct bus* bus, struct mapper* mapper);
+uint8_t bus_read(struct bus* bus, uint16_t addr);
+void bus_write(struct bus* bus, uint16_t addr, uint8_t data);
+
+#endif /* _BUS_H */
