@@ -1,3 +1,3 @@
-# nesc
+# nesemu
 
-A simple NES emulator written in C and SDL3.
+A simple NES emulator written in C with SDL3 for graphics.
