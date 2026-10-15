@@ -1,5 +1,13 @@
 #include "input.h"
 
+void input_update(struct input* input, uint8_t button, bool pressed) {
+    if (pressed) {
+        input->state |= button;
+    } else {
+        input->state &= ~button;
+    }
+}
+
 uint8_t input_read(struct input* input) {
     if (input->strobe) {
         return input->state & 1;

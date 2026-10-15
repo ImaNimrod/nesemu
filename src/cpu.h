@@ -1,6 +1,7 @@
 #ifndef _CPU_H
 #define _CPU_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "bus.h"
@@ -17,10 +18,10 @@ struct cpu {
     bool nmi_pending;
 };
 
+void cpu_irq(struct cpu* cpu, struct bus* bus);
+void cpu_nmi(struct cpu* cpu, struct bus* bus);
 void cpu_print_status(const struct cpu* cpu);
 void cpu_reset(struct cpu* cpu, struct bus* bus);
-bool cpu_run_instruction(struct cpu* cpu, struct bus* bus);
-void cpu_trigger_irq(struct cpu* cpu);
-void cpu_trigger_nmi(struct cpu* cpu);
+size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus);
 
 #endif /* _CPU_H */

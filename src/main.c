@@ -9,13 +9,21 @@
 #include "cpu.h"
 #include "mapper.h"
 
-#define FB_WIDTH        256
-#define FB_HEIGHT       240
-
 #define WINDOW_WIDTH    768
 #define WINDOW_HEIGHT   720
 
-static uint32_t framebuffer[FB_WIDTH * FB_HEIGHT];
+static void run_cpu_cycles(struct cpu* cpu, struct bus* bus, size_t cycles) {
+    while (cycles--) {
+        bus_tick(bus);
+        bus_tick(bus);
+        bus_tick(bus);
+    }
+
+    if (bus->ppu.nmi) {
+        bus->ppu.nmi = false;
+        cpu_nmi(cpu, bus);
+    }
+}
 
 int main(int argc, char* argv[]) {
     if (argc < 2) {
@@ -66,18 +74,19 @@ int main(int argc, char* argv[]) {
     struct cpu cpu;
     cpu_reset(&cpu, &bus);
 
-    for (size_t i = 0; i < FB_WIDTH * FB_HEIGHT; i++) {
-        framebuffer[i] = 0xff0000ff;
-    }
+    const uint64_t freq = SDL_GetPerformanceFrequency();
+    uint64_t next_frame = SDL_GetPerformanceCounter();
 
     for (;;) {
-        // Run an instruction on the CPU (and step the bus with it)
-        cpu_run_instruction(&cpu, &bus);
+        while (!bus.ppu.frame_ready) {
+            size_t cycles = cpu_run_instruction(&cpu, &bus);
+            run_cpu_cycles(&cpu, &bus, cycles);
+        }
 
-        // TODO: tick PPU 3x for every 1 CPU cycle. This means cpu_run_instruction will need to return number of cycles used for an instruction
+        bus.ppu.frame_ready = false;
 
         // Render the frame
-        if (!SDL_UpdateTexture(texture, NULL, framebuffer, FB_WIDTH * sizeof(uint32_t))) {
+        if (!SDL_UpdateTexture(texture, NULL, bus.ppu.framebuffer, FB_WIDTH * sizeof(uint32_t))) {
             errx(EXIT_FAILURE, "SDL_UpdateTexture: %s", SDL_GetError());
         }
 
@@ -109,65 +118,50 @@ int main(int argc, char* argv[]) {
 
                 switch (event.key.scancode) {
                     case SDL_SCANCODE_X:
-                        if (pressed) {
-                            bus.input1.state |= BUTTON_A;
-                        } else {
-                            bus.input1.state &= ~BUTTON_A;
-                        }
+                        input_update(&bus.input1, BUTTON_A, pressed);
                         break;
                     case SDL_SCANCODE_Z:
-                        if (pressed) {
-                            bus.input1.state |= BUTTON_B;
-                        } else {
-                            bus.input1.state &= ~BUTTON_B;
-                        }
+                        input_update(&bus.input1, BUTTON_B, pressed);
                         break;
                     case SDL_SCANCODE_A:
-                        if (pressed) {
-                            bus.input1.state |= BUTTON_SELECT;
-                        } else {
-                            bus.input1.state &= ~BUTTON_SELECT;
-                        }
+                        input_update(&bus.input1, BUTTON_SELECT, pressed);
                         break;
                     case SDL_SCANCODE_S:
-                        if (pressed) {
-                            bus.input1.state |= BUTTON_START;
-                        } else {
-                            bus.input1.state &= ~BUTTON_START;
-                        }
+                        input_update(&bus.input1, BUTTON_START, pressed);
                         break;
                     case SDL_SCANCODE_UP:
-                        if (pressed) {
-                            bus.input1.state |= BUTTON_UP;
-                        } else {
-                            bus.input1.state &= ~BUTTON_UP;
-                        }
+                        input_update(&bus.input1, BUTTON_UP, pressed);
                         break;
                     case SDL_SCANCODE_DOWN:
-                        if (pressed) {
-                            bus.input1.state |= BUTTON_DOWN;
-                        } else {
-                            bus.input1.state &= ~BUTTON_DOWN;
-                        }
+                        input_update(&bus.input1, BUTTON_DOWN, pressed);
                         break;
                     case SDL_SCANCODE_LEFT:
-                        if (pressed) {
-                            bus.input1.state |= BUTTON_LEFT;
-                        } else {
-                            bus.input1.state &= ~BUTTON_LEFT;
-                        }
+                        input_update(&bus.input1, BUTTON_LEFT, pressed);
                         break;
                     case SDL_SCANCODE_RIGHT:
-                        if (pressed) {
-                            bus.input1.state |= BUTTON_RIGHT;
-                        } else {
-                            bus.input1.state &= ~BUTTON_RIGHT;
-                        }
+                        input_update(&bus.input1, BUTTON_RIGHT, pressed);
                         break;
                     default:
                         break;
                 }
             }
+        }
+
+        next_frame += freq / 60.0988;
+
+        uint64_t now = SDL_GetPerformanceCounter();
+        if (now < next_frame) {
+            uint64_t remaining = next_frame - now;
+
+            if (remaining > freq / 1000) {
+                SDL_Delay((Uint32)((remaining - freq / 1000) * 1000 / freq));
+            }
+
+            while (SDL_GetPerformanceCounter() < next_frame) {
+                __builtin_ia32_pause();
+            };
+        } else {
+            next_frame = now;
         }
     }
 

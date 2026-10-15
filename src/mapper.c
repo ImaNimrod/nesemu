@@ -45,12 +45,22 @@ bool mapper_load_from_rom_file(FILE* fp, struct mapper** ret) {
     mapper->prg_rom_size = (size_t) prg_rom_blocks * 16384;
     mapper->chr_rom_size = (size_t) chr_rom_blocks * 8192;
 
+    if (ines_header[6] & (1 << 2)) {
+        if (fseek(fp, 512, SEEK_CUR) != 0) {
+            free(mapper);
+            warn("fseek");
+            return false;
+        }
+    }
+
     mapper->prg_rom = malloc(mapper->prg_rom_size);
     if (!mapper->prg_rom) {
         errx(EXIT_FAILURE, "malloc");
     }
 
     if (fread(mapper->prg_rom, 16384, prg_rom_blocks, fp) != prg_rom_blocks) {
+        free(mapper->prg_rom);
+        free(mapper);
         warn("fread");
         return false;
     }
@@ -61,6 +71,9 @@ bool mapper_load_from_rom_file(FILE* fp, struct mapper** ret) {
     }
 
     if (fread(mapper->chr_rom, 8192, chr_rom_blocks, fp) != chr_rom_blocks) {
+        free(mapper->prg_rom);
+        free(mapper->chr_rom);
+        free(mapper);
         warn("fread");
         return false;
     }

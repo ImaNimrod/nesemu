@@ -18,6 +18,8 @@ struct input {
     bool strobe;
 };
 
+void input_update(struct input* input, uint8_t button, bool pressed);
+
 uint8_t input_read(struct input* input);
 void input_write(struct input* input, uint8_t data);
 
