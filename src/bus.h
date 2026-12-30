@@ -19,6 +19,10 @@ struct bus {
     struct input input1;
     struct input input2;
 
+    uint8_t dma_page;
+    bool dma_pending;
+    uint64_t cpu_cycles;
+
     // TODO: apu
 };
 

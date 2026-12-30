@@ -1,39 +1,42 @@
 #include <err.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "cpu.h"
 
-#define FLAG_C      (1 << 0)
-#define FLAG_Z      (1 << 1)
-#define FLAG_I      (1 << 2)
-#define FLAG_D      (1 << 3)
-#define FLAG_B      (1 << 4)
-#define FLAG_UNUSED (1 << 5)
-#define FLAG_V      (1 << 6)
-#define FLAG_N      (1 << 7)
+#define FLAG_C          (1 << 0)
+#define FLAG_Z          (1 << 1)
+#define FLAG_I          (1 << 2)
+#define FLAG_D          (1 << 3)
+#define FLAG_B          (1 << 4)
+#define FLAG_UNUSED     (1 << 5)
+#define FLAG_V          (1 << 6)
+#define FLAG_N          (1 << 7)
 
 #define STACK_BASE      ((uint16_t) 0x100)
 
-#define NMI_VECTOR      ((uint16_t) 0xFFFA)
-#define RESET_VECTOR    ((uint16_t) 0xFFFC)
-#define IRQ_VECTOR      ((uint16_t) 0xFFFE)
+#define NMI_VECTOR      ((uint16_t) 0xfffa)
+#define RESET_VECTOR    ((uint16_t) 0xfffc)
+#define IRQ_VECTOR      ((uint16_t) 0xfffe)
 
-#define SET_ZERO_FLAG(value) do { \
-    if ((value) == 0) {         \
-        cpu->p |= FLAG_Z;       \
-    } else {                    \
-        cpu->p &= ~FLAG_Z;      \
-    }                           \
-} while (0);
+#define SET_ZERO_FLAG(value) do {       \
+    uint8_t v = (uint8_t)(value);       \
+    if (v == 0) {                       \
+        cpu->p |= FLAG_Z;               \
+    } else {                            \
+        cpu->p &= (uint8_t)~FLAG_Z;     \
+    }                                   \
+} while (0)
 
-#define SET_NEGATIVE_FLAG(value) do { \
-    if ((value) & (1 << 7)) {   \
-        cpu->p |= FLAG_N;       \
-    } else {                    \
-        cpu->p &= ~FLAG_N;      \
-    }                           \
-} while (0);
+#define SET_NEGATIVE_FLAG(value) do {   \
+    uint8_t v = (uint8_t)(value);       \
+    if (v & (UINT8_C(1) << 7)) {        \
+        cpu->p |= FLAG_N;               \
+    } else {                            \
+        cpu->p &= (uint8_t)~FLAG_N;     \
+    }                                   \
+} while (0)
 
 static inline bool page_cross(uint16_t old, uint16_t new) {
     return (old & 0xff00) != (new & 0xff00);
@@ -90,7 +93,7 @@ static uint16_t indirect_indexed(struct cpu* cpu, struct bus* bus, bool* crossed
 }
 
 static uint16_t zero_page(struct cpu* cpu, struct bus* bus) {
-    return bus_read(bus, (uint8_t) cpu->pc++);
+    return bus_read(bus, cpu->pc++);
 }
 
 static uint16_t zero_page_x(struct cpu* cpu, struct bus* bus) {
@@ -220,8 +223,11 @@ static void cpy(struct cpu* cpu, uint8_t value) {
 }
 
 static void dec(struct cpu* cpu, struct bus* bus, uint16_t addr) {
-    uint8_t result = bus_read(bus, addr);
-    result--;
+    uint8_t value = bus_read(bus, addr);
+
+    bus_write(bus, addr, value);
+
+    uint8_t result = value - 1;
     bus_write(bus, addr, result);
 
     SET_ZERO_FLAG(result);
@@ -235,8 +241,11 @@ static void eor(struct cpu* cpu, uint8_t value) {
 }
 
 static void inc(struct cpu* cpu, struct bus* bus, uint16_t addr) {
-    uint8_t result = bus_read(bus, addr);
-    result++;
+    uint8_t value = bus_read(bus, addr);
+
+    bus_write(bus, addr, value);
+
+    uint8_t result = value + 1;
     bus_write(bus, addr, result);
 
     SET_ZERO_FLAG(result);
@@ -324,11 +333,27 @@ static void sbc(struct cpu* cpu, uint8_t value) {
     SET_NEGATIVE_FLAG(cpu->a);
 }
 
+static void cpu_enter_interrupt(struct cpu* cpu, struct bus* bus, uint16_t vector) {
+    bus_write(bus, STACK_BASE + cpu->sp--, (uint8_t) (cpu->pc >> 8));
+    bus_write(bus, STACK_BASE + cpu->sp--, (uint8_t) cpu->pc);
+
+    bus_write(bus, STACK_BASE + cpu->sp--, (cpu->p & ~FLAG_B) | FLAG_UNUSED);
+
+    cpu->p |= FLAG_I;
+
+    uint8_t lo = bus_read(bus, vector);
+    uint8_t hi = bus_read(bus, vector + 1);
+
+    cpu->pc = (uint16_t) (lo | ((uint16_t) hi << 8));
+}
+
 void cpu_irq(struct cpu* cpu, struct bus* bus) {
+    (void) bus;
     cpu->irq_pending = true;
 }
 
 void cpu_nmi(struct cpu* cpu, struct bus* bus) {
+    (void) bus;
     cpu->nmi_pending = true;
 }
 
@@ -364,47 +389,36 @@ void cpu_print_status(const struct cpu* cpu) {
 }
 
 void cpu_reset(struct cpu* cpu, struct bus* bus) {
-    cpu->a = cpu->x = cpu->y = 0;
+    memset(cpu, 0, sizeof(struct cpu));
+
     cpu->sp = 0xfd;
     cpu->p = FLAG_I | FLAG_UNUSED;
 
-    cpu->pc = bus_read(bus, RESET_VECTOR) | ((uint16_t) bus_read(bus, RESET_VECTOR + 1) << 8);
+    uint8_t lo = bus_read(bus, RESET_VECTOR);
+    uint8_t hi = bus_read(bus, RESET_VECTOR + 1);
+
+    cpu->pc = (uint16_t)(lo | ((uint16_t)hi << 8));
+
 }
 
 size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
     if (cpu->nmi_pending) {
         cpu->nmi_pending = false;
-
-        bus_write(bus, STACK_BASE + cpu->sp--, cpu->pc >> 8);
-        bus_write(bus, STACK_BASE + cpu->sp--, cpu->pc & 0xff);
-        bus_write(bus, STACK_BASE + cpu->sp--, (cpu->p & ~FLAG_B) | FLAG_UNUSED);
-
-        cpu->p |= FLAG_I;
-
-        cpu->pc = bus_read(bus, NMI_VECTOR) | ((uint16_t) bus_read(bus, NMI_VECTOR + 1) << 8);
+        cpu_enter_interrupt(cpu, bus, NMI_VECTOR);
         return 7;
-    } else if (cpu->irq_pending) {
+    }
+
+    if (cpu->irq_pending && !(cpu->p & FLAG_I)) {
         cpu->irq_pending = false;
-
-        if (!(cpu->p & FLAG_I)) {
-            bus_write(bus, STACK_BASE + cpu->sp--, cpu->pc >> 8);
-            bus_write(bus, STACK_BASE + cpu->sp--, cpu->pc & 0xff);
-            bus_write(bus, STACK_BASE + cpu->sp--, (cpu->p & ~FLAG_B) | FLAG_UNUSED);
-
-            cpu->p |= FLAG_I;
-
-            cpu->pc = bus_read(bus, IRQ_VECTOR) | ((uint16_t) bus_read(bus, IRQ_VECTOR + 1) << 8);
-            return 7;
-        }
-
-        return 2;
+        cpu_enter_interrupt(cpu, bus, IRQ_VECTOR);
+        return 7;
     }
 
     bool crossed = false;
     size_t cycles;
 
+    uint16_t opcode_addr = cpu->pc;
     uint8_t opcode = bus_read(bus, cpu->pc++);
-    printf("executing opcode 0x%02x @ 0x%04x\n", opcode, cpu->pc - 1);
 
     switch (opcode) {
         case 0x69: // ADC immediate
@@ -419,11 +433,11 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             adc(cpu, bus_read(bus, zero_page_x(cpu, bus)));
             cycles = 4;
             break;
-        case 0x6D: // ADC absolute
+        case 0x6d: // ADC absolute
             adc(cpu, bus_read(bus, absolute(cpu, bus)));
             cycles = 4;
             break;
-        case 0x7D: // ADC absolute,X
+        case 0x7d: // ADC absolute,X
             adc(cpu, bus_read(bus, absolute_x(cpu, bus, &crossed)));
             cycles = 4 + (crossed ? 1 : 0);
             break;
@@ -451,11 +465,11 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             and(cpu, bus_read(bus, zero_page_x(cpu, bus)));
             cycles = 4;
             break;
-        case 0x2D: // AND absolute
+        case 0x2d: // AND absolute
             and(cpu, bus_read(bus, absolute(cpu, bus)));
             cycles = 4;
             break;
-        case 0x3D: // AND absolute,X
+        case 0x3d: // AND absolute,X
             and(cpu, bus_read(bus, absolute_x(cpu, bus, &crossed)));
             cycles = 4 + (crossed ? 1 : 0);
             break;
@@ -471,63 +485,59 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             and(cpu, bus_read(bus, indirect_indexed(cpu, bus, &crossed)));
             cycles = 5 + (crossed ? 1 : 0);
             break;
-        case 0x0A: // ASL accumulator
+        case 0x0a: // ASL accumulator
             cpu->a = asl(cpu, cpu->a);
             cycles = 2;
             break;
-        case 0x06: // ASL ZP
-            {
-                uint16_t addr = zero_page(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, asl(cpu, value));
-            }
+        case 0x06: { // ASL ZP
+            uint16_t addr = zero_page(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, asl(cpu, value));
             cycles = 5;
             break;
-        case 0x16: // ASL ZP,X
-            {
-                uint16_t addr = zero_page_x(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, asl(cpu, value));
-            }
+        }
+        case 0x16: { // ASL ZP,X
+            uint16_t addr = zero_page_x(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, asl(cpu, value));
             cycles = 6;
             break;
-        case 0x0E: // ASL absolute
-            {
-                uint16_t addr = absolute(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, asl(cpu, value));
-            }
+        }
+        case 0x0e: { // ASL absolute
+            uint16_t addr = absolute(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, asl(cpu, value));
             cycles = 6;
             break;
-        case 0x1E: // ASL absolute,X
-            {
-                uint16_t addr = absolute_x(cpu, bus, NULL);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, asl(cpu, value));
-            }
+        }
+        case 0x1e: { // ASL absolute,X
+            uint16_t addr = absolute_x(cpu, bus, NULL);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, asl(cpu, value));
             cycles = 7;
             break;
+        }
         case 0x90: // BCC relative
             cycles = branch(cpu, bus, FLAG_C, false);
             break;
-        case 0xB0: // BCS relative
+        case 0xb0: // BCS relative
             cycles = branch(cpu, bus, FLAG_C, true);
             break;
-        case 0xF0: // BEQ relative
+        case 0xf0: // BEQ relative
             cycles = branch(cpu, bus, FLAG_Z, true);
             break;
         case 0x24: // BIT ZP
             bit(cpu, bus_read(bus, zero_page(cpu, bus)));
             cycles = 3;
             break;
-        case 0x2C: // BIT absolute
+        case 0x2c: // BIT absolute
             bit(cpu, bus_read(bus, absolute(cpu, bus)));
             cycles = 4;
             break;
         case 0x30: // BMI relative
             cycles = branch(cpu, bus, FLAG_N, true);
             break;
-        case 0xD0: // BNE relative
+        case 0xd0: // BNE relative
             cycles = branch(cpu, bus, FLAG_Z, false);
             break;
         case 0x10: // BPL relative
@@ -556,7 +566,7 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             cpu->p &= ~FLAG_C;
             cycles = 2;
             break;
-        case 0xD8: // CLD
+        case 0xd8: // CLD
             cpu->p &= ~FLAG_D;
             cycles = 2;
             break;
@@ -564,83 +574,83 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             cpu->p &= ~FLAG_I;
             cycles = 2;
             break;
-        case 0xB8: // CLV
+        case 0xb8: // CLV
             cpu->p &= ~FLAG_V;
             cycles = 2;
             break;
-        case 0xC9: // CMP immediate
+        case 0xc9: // CMP immediate
             cmp(cpu, bus_read(bus, cpu->pc++));
             cycles = 2;
             break;
-        case 0xC5: // CMP ZP
+        case 0xc5: // CMP ZP
             cmp(cpu, bus_read(bus, zero_page(cpu, bus)));
             cycles = 3;
             break;
-        case 0xD5: // CMP ZP,X
+        case 0xd5: // CMP ZP,X
             cmp(cpu, bus_read(bus, zero_page_x(cpu, bus)));
             cycles = 4;
             break;
-        case 0xCD: // CMP absolute
+        case 0xcd: // CMP absolute
             cmp(cpu, bus_read(bus, absolute(cpu, bus)));
             cycles = 4;
             break;
-        case 0xDD: // CMP absolute,X
+        case 0xdd: // CMP absolute,X
             cmp(cpu, bus_read(bus, absolute_x(cpu, bus, &crossed)));
             cycles = 4 + (crossed ? 1 : 0);
             break;
-        case 0xD9: // CMP absolute,Y
+        case 0xd9: // CMP absolute,Y
             cmp(cpu, bus_read(bus, absolute_y(cpu, bus, &crossed)));
             cycles = 4 + (crossed ? 1 : 0);
             break;
-        case 0xC1: // CMP (indirect,X)
+        case 0xc1: // CMP (indirect,X)
             cmp(cpu, bus_read(bus, indexed_indirect(cpu, bus)));
             cycles = 6;
             break;
-        case 0xD1: // CMP (indirect),Y
+        case 0xd1: // CMP (indirect),Y
             cmp(cpu, bus_read(bus, indirect_indexed(cpu, bus, &crossed)));
             cycles = 5 + (crossed ? 1 : 0);
             break;
-        case 0xE0: // CPX immediate
+        case 0xe0: // CPX immediate
             cpx(cpu, bus_read(bus, cpu->pc++));
             cycles = 2;
             break;
-        case 0xE4: // CPX ZP
+        case 0xe4: // CPX ZP
             cpx(cpu, bus_read(bus, zero_page(cpu, bus)));
             cycles = 3;
             break;
-        case 0xEC: // CPX absolute
+        case 0xec: // CPX absolute
             cpx(cpu, bus_read(bus, absolute(cpu, bus)));
             cycles = 4;
             break;
-        case 0xC0: // CPY immediate
+        case 0xc0: // CPY immediate
             cpy(cpu, bus_read(bus, cpu->pc++));
             cycles = 2;
             break;
-        case 0xC4: // CPY ZP
+        case 0xc4: // CPY ZP
             cpy(cpu, bus_read(bus, zero_page(cpu, bus)));
             cycles = 3;
             break;
-        case 0xCC: // CPY absolute
+        case 0xcc: // CPY absolute
             cpy(cpu, bus_read(bus, absolute(cpu, bus)));
             cycles = 4;
             break;
-        case 0xC6: // DEC ZP
+        case 0xc6: // DEC ZP
             dec(cpu, bus, zero_page(cpu, bus));
             cycles = 5;
             break;
-        case 0xD6: // DEC ZP,X
+        case 0xd6: // DEC ZP,X
             dec(cpu, bus, zero_page_x(cpu, bus));
             cycles = 6;
             break;
-        case 0xCE: // DEC absolute
+        case 0xce: // DEC absolute
             dec(cpu, bus, absolute(cpu, bus));
             cycles = 6;
             break;
-        case 0xDE: // DEC absolute,x
+        case 0xde: // DEC absolute,x
             dec(cpu, bus, absolute_x(cpu, bus, NULL));
             cycles = 7;
             break;
-        case 0xCA: // DEX
+        case 0xca: // DEX
             cpu->x--;
             SET_ZERO_FLAG(cpu->x);
             SET_NEGATIVE_FLAG(cpu->x);
@@ -664,11 +674,11 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             eor(cpu, bus_read(bus, zero_page_x(cpu, bus)));
             cycles = 4;
             break;
-        case 0x4D: // EOR absolute
+        case 0x4d: // EOR absolute
             eor(cpu, bus_read(bus, absolute(cpu, bus)));
             cycles = 4;
             break;
-        case 0x5D: // EOR absolute,X
+        case 0x5d: // EOR absolute,X
             eor(cpu, bus_read(bus, absolute_x(cpu, bus, &crossed)));
             cycles = 4 + (crossed ? 1 : 0);
             break;
@@ -684,56 +694,58 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             eor(cpu, bus_read(bus, indirect_indexed(cpu, bus, &crossed)));
             cycles = 5 + (crossed ? 1 : 0);
             break;
-        case 0xE6: // INC ZP
+        case 0xe6: // INC ZP
             inc(cpu, bus, zero_page(cpu, bus));
             cycles = 5;
             break;
-        case 0xF6: // INC ZP,X
+        case 0xf6: // INC ZP,X
             inc(cpu, bus, zero_page_x(cpu, bus));
             cycles = 6;
             break;
-        case 0xEE: // INC absolute
+        case 0xee: // INC absolute
             inc(cpu, bus, absolute(cpu, bus));
             cycles = 6;
             break;
-        case 0xFE: // INC absolute,x
+        case 0xfe: // INC absolute,x
             inc(cpu, bus, absolute_x(cpu, bus, NULL));
             cycles = 7;
             break;
-        case 0xE8: // INX
+        case 0xe8: // INX
             cpu->x++;
             SET_ZERO_FLAG(cpu->x);
             SET_NEGATIVE_FLAG(cpu->x);
             cycles = 2;
             break;
-        case 0xC8: // INY
+        case 0xc8: // INY
             cpu->y++;
             SET_ZERO_FLAG(cpu->y);
             SET_NEGATIVE_FLAG(cpu->y);
             cycles = 2;
             break;
-        case 0x4C: // JMP absolute
+        case 0x4c: // JMP absolute
             cpu->pc = absolute(cpu, bus);
             cycles = 3;
             break;
-        case 0x6C: // JMP indirect
+        case 0x6c: { // JMP indirect
             uint16_t ptr = bus_read(bus, cpu->pc++);
             ptr |= (uint16_t)bus_read(bus, cpu->pc++) << 8;
 
             uint8_t lo = bus_read(bus, ptr);
 
             uint16_t hi_addr;
-            if ((ptr & 0x00ff) == 0x00ff)
-                hi_addr = ptr & 0xff00;       // 6502 page-wrap bug
-            else
+            if ((ptr & 0x00ff) == 0x00ff) {
+                hi_addr = ptr & 0xff00;
+            } else {
                 hi_addr = ptr + 1;
+            }
 
             uint8_t hi = bus_read(bus, hi_addr);
 
-            cpu->pc = (uint16_t)lo | ((uint16_t)hi << 8);
+            cpu->pc = (uint16_t) lo | ((uint16_t) hi << 8);
             cycles = 5;
             break;
-        case 0x20: // JSR absolute
+        }
+        case 0x20: { // JSR absolute
             uint16_t target = absolute(cpu, bus);
 
             uint16_t return_addr = cpu->pc - 1;
@@ -743,186 +755,206 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             cpu->pc = target;
             cycles = 6;
             break;
-        case 0xA9: // LDA immediate
+        }
+        case 0xa9: // LDA immediate
             cpu->a = bus_read(bus, cpu->pc++);
             SET_ZERO_FLAG(cpu->a);
             SET_NEGATIVE_FLAG(cpu->a);
             cycles = 2;
             break;
-        case 0xA5: // LDA ZP
+        case 0xa5: // LDA ZP
             cpu->a = bus_read(bus, zero_page(cpu, bus));
             SET_ZERO_FLAG(cpu->a);
             SET_NEGATIVE_FLAG(cpu->a);
             cycles = 3;
             break;
-        case 0xB5: // LDA ZP
+        case 0xb5: // LDA ZP
             cpu->a = bus_read(bus, zero_page_x(cpu, bus));
             SET_ZERO_FLAG(cpu->a);
             SET_NEGATIVE_FLAG(cpu->a);
             cycles = 4;
             break;
-        case 0xAD: // LDA absolute
+        case 0xad: // LDA absolute
             cpu->a = bus_read(bus, absolute(cpu, bus));
             SET_ZERO_FLAG(cpu->a);
             SET_NEGATIVE_FLAG(cpu->a);
             cycles = 4;
             break;
-        case 0xBD: // LDA absolute,X
+        case 0xbd: // LDA absolute,X
             cpu->a = bus_read(bus, absolute_x(cpu, bus, &crossed));
             SET_ZERO_FLAG(cpu->a);
             SET_NEGATIVE_FLAG(cpu->a);
             cycles = 4 + (crossed ? 1 : 0);
             break;
-        case 0xB9: // LDA absolute,Y
+        case 0xb9: // LDA absolute,Y
             cpu->a = bus_read(bus, absolute_y(cpu, bus, &crossed));
             SET_ZERO_FLAG(cpu->a);
             SET_NEGATIVE_FLAG(cpu->a);
             cycles = 4 + (crossed ? 1 : 0);
             break;
-        case 0xA1: // LDA (indirect,X)
+        case 0xa1: // LDA (indirect,X)
             cpu->a = bus_read(bus, indexed_indirect(cpu, bus));
             SET_ZERO_FLAG(cpu->a);
             SET_NEGATIVE_FLAG(cpu->a);
             cycles = 6;
             break;
-        case 0xB1: // LDA (indirect), Y
+        case 0xb1: // LDA (indirect), Y
             cpu->a = bus_read(bus, indirect_indexed(cpu, bus, &crossed));
             SET_ZERO_FLAG(cpu->a);
             SET_NEGATIVE_FLAG(cpu->a);
             cycles = 5 + (crossed ? 1 : 0);
             break;
-        case 0xA2: // LDX immediate
+        case 0xa2: // LDX immediate
             cpu->x = bus_read(bus, cpu->pc++);
             SET_ZERO_FLAG(cpu->x);
             SET_NEGATIVE_FLAG(cpu->x);
             cycles = 2;
             break;
-        case 0xA6: // LDX ZP
+        case 0xa6: // LDX ZP
             cpu->x = bus_read(bus, zero_page(cpu, bus));
             SET_ZERO_FLAG(cpu->x);
             SET_NEGATIVE_FLAG(cpu->x);
             cycles = 3;
             break;
-        case 0xB6: // LDX ZP,Y
+        case 0xb6: // LDX ZP,Y
             cpu->x = bus_read(bus, zero_page_y(cpu, bus));
             SET_ZERO_FLAG(cpu->x);
             SET_NEGATIVE_FLAG(cpu->x);
             cycles = 4;
             break;
-        case 0xAE: // LDX absolute
+        case 0xae: // LDX absolute
             cpu->x = bus_read(bus, absolute(cpu, bus));
             SET_ZERO_FLAG(cpu->x);
             SET_NEGATIVE_FLAG(cpu->x);
             cycles = 4;
             break;
-        case 0xBE: // LDX absolute,y
+        case 0xbe: // LDX absolute,y
             cpu->x = bus_read(bus, absolute_y(cpu, bus, &crossed));
             SET_ZERO_FLAG(cpu->x);
             SET_NEGATIVE_FLAG(cpu->x);
             cycles = 4 + (crossed ? 1 : 0);
             break;
-        case 0xA0: // LDY immediate
+        case 0xa0: // LDY immediate
             cpu->y = bus_read(bus, cpu->pc++);
             SET_ZERO_FLAG(cpu->y);
             SET_NEGATIVE_FLAG(cpu->y);
             cycles = 2;
             break;
-        case 0xA4: // LDY ZP
+        case 0xa4: // LDY ZP
             cpu->y = bus_read(bus, zero_page(cpu, bus));
             SET_ZERO_FLAG(cpu->y);
             SET_NEGATIVE_FLAG(cpu->y);
             cycles = 3;
             break;
-        case 0xB4: // LDY ZP,X
+        case 0xb4: // LDY ZP,X
             cpu->y = bus_read(bus, zero_page_x(cpu, bus));
             SET_ZERO_FLAG(cpu->y);
             SET_NEGATIVE_FLAG(cpu->y);
             cycles = 4;
             break;
-        case 0xAC: // LDY absolute
+        case 0xac: // LDY absolute
             cpu->y = bus_read(bus, absolute(cpu, bus));
             SET_ZERO_FLAG(cpu->y);
             SET_NEGATIVE_FLAG(cpu->y);
             cycles = 4;
             break;
-        case 0xBC: // LDY absolute,X
+        case 0xbc: // LDY absolute,X
             cpu->y = bus_read(bus, absolute_x(cpu, bus, &crossed));
             SET_ZERO_FLAG(cpu->y);
             SET_NEGATIVE_FLAG(cpu->y);
             cycles = 4 + (crossed ? 1 : 0);
             break;
-        case 0x4A: // LSR accumulator
+        case 0x4a: // LSR accumulator
             cpu->a = lsr(cpu, cpu->a);
             cycles = 2;
             break;
-        case 0x46: // LSR ZP
-            {
-                uint16_t addr = zero_page(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, lsr(cpu, value));
-            }
+        case 0x46: { // LSR ZP
+            uint16_t addr = zero_page(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, lsr(cpu, value));
             cycles = 5;
             break;
-        case 0x56: // LSR ZP,X
-            {
-                uint16_t addr = zero_page_x(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, lsr(cpu, value));
-            }
+        }
+        case 0x56: { // LSR ZP,X
+            uint16_t addr = zero_page_x(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, lsr(cpu, value));
             cycles = 6;
             break;
-        case 0x4E: // LSR absolute
-            {
-                uint16_t addr = absolute(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, lsr(cpu, value));
-            }
+        }
+        case 0x4e: { // LSR absolute
+            uint16_t addr = absolute(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, lsr(cpu, value));
             cycles = 6;
             break;
-        case 0x5E: // LSR absolute,X
-            {
-                uint16_t addr = absolute_x(cpu, bus, NULL);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, lsr(cpu, value));
-            }
+        }
+        case 0x5e: { // LSR absolute,X
+            uint16_t addr = absolute_x(cpu, bus, NULL);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, lsr(cpu, value));
             cycles = 7;
             break;
-        case 0x1A: // NOP
-        case 0x3A: // NOP
-        case 0x5A: // NOP
-        case 0x7A: // NOP
-        case 0xDA: // NOP
-        case 0xEA: // NOP
-        case 0xFA: // NOP
-        case 0x80: // NOP
-        case 0x82: // NOP
-        case 0x89: // NOP
-        case 0xC2: // NOP
-        case 0xE2: // NOP
+        }
+        // Implied NOPs
+        case 0x1a:
+        case 0x3a:
+        case 0x5a:
+        case 0x7a:
+        case 0xda:
+        case 0xea:
+        case 0xfa:
             cycles = 2;
             break;
-        case 0x14: // NOP absolute
-        case 0x34: // NOP absolute
-        case 0x54: // NOP absolute
-        case 0x74: // NOP absolute
-        case 0xD4: // NOP absolute
-        case 0xF4: // NOP absolute
-            zero_page(cpu, bus);
+        // Immediate NOPs
+        case 0x80:
+        case 0x82:
+        case 0x89:
+        case 0xc2:
+        case 0xe2:
+            (void) bus_read(bus, cpu->pc++);
+            cycles = 2;
+            break;
+        // Zero-page,X NOPs
+        case 0x14:
+        case 0x34:
+        case 0x54:
+        case 0x74:
+        case 0xd4:
+        case 0xf4: {
+            uint16_t addr = zero_page_x(cpu, bus);
+            (void) bus_read(bus, addr);
             cycles = 4;
             break;
-        case 0x0C: // NOP absolute
-            absolute(cpu, bus);
+        }
+        // Zero-page NOPs
+        case 0x04:
+        case 0x44:
+        case 0x64: {
+            uint16_t addr = zero_page(cpu, bus);
+            (void) bus_read(bus, addr);
+            cycles = 3;
+            break;
+        }
+        // Absolute NOP
+        case 0x0c: {
+            uint16_t addr = absolute(cpu, bus);
+            (void)bus_read(bus, addr);
             cycles = 4;
             break;
-        case 0x1C: // NOP absolute,X
-        case 0x3C: // NOP absolute,X
-        case 0x5C: // NOP absolute,X
-        case 0x7C: // NOP absolute,X
-        case 0xDC: // NOP absolute,X
-        case 0xFC: // NOP absolute,X
-            absolute_x(cpu, bus, &crossed);
+        }
+        // Absolute,X NOPs
+        case 0x1c:
+        case 0x3c:
+        case 0x5c:
+        case 0x7c:
+        case 0xdc:
+        case 0xfc: {
+            uint16_t addr = absolute_x(cpu, bus, &crossed);
+            (void) bus_read(bus, addr);
             cycles = 4 + (crossed ? 1 : 0);
             break;
+        }
         case 0x09: // ORA immediate
             ora(cpu, bus_read(bus, cpu->pc++));
             cycles = 2;
@@ -935,11 +967,11 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             ora(cpu, bus_read(bus, zero_page_x(cpu, bus)));
             cycles = 4;
             break;
-        case 0x0D: // ORA absolute
+        case 0x0d: // ORA absolute
             ora(cpu, bus_read(bus, absolute(cpu, bus)));
             cycles = 4;
             break;
-        case 0x1D: // ORA absolute,X
+        case 0x1d: // ORA absolute,X
             ora(cpu, bus_read(bus, absolute_x(cpu, bus, &crossed)));
             cycles = 4 + (crossed ? 1 : 0);
             break;
@@ -977,83 +1009,77 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             cpu->a = rol(cpu, cpu->a);
             cycles = 2;
             break;
-        case 0x26: // ROL ZP
-            {
-                uint16_t addr = zero_page(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, rol(cpu, value));
-            }
+        case 0x26: { // ROL ZP
+            uint16_t addr = zero_page(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, rol(cpu, value));
             cycles = 5;
             break;
-        case 0x36: // ROL ZP,X
-            {
-                uint16_t addr = zero_page_x(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, rol(cpu, value));
-            }
+        }
+        case 0x36: { // ROL ZP,X
+            uint16_t addr = zero_page_x(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, rol(cpu, value));
             cycles = 6;
             break;
-        case 0x2e: // ROL absolute
-            {
-                uint16_t addr = absolute(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, rol(cpu, value));
-            }
+        }
+        case 0x2e: { // ROL absolute
+            uint16_t addr = absolute(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, rol(cpu, value));
             cycles = 6;
             break;
-        case 0x3e: // ROL absolute,X
-            {
-                uint16_t addr = absolute_x(cpu, bus, NULL);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, rol(cpu, value));
-            }
+        }
+        case 0x3e: { // ROL absolute,X
+            uint16_t addr = absolute_x(cpu, bus, NULL);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, rol(cpu, value));
             cycles = 7;
             break;
+        }
         case 0x6a: // ROR
             cpu->a = ror(cpu, cpu->a);
             cycles = 2;
             break;
-        case 0x66: // ROR ZP
-            {
-                uint16_t addr = zero_page(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, ror(cpu, value));
-            }
+        case 0x66: { // ROR ZP
+            uint16_t addr = zero_page(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, ror(cpu, value));
             cycles = 5;
             break;
-        case 0x76: // ROR ZP,X
-            {
-                uint16_t addr = zero_page_x(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, ror(cpu, value));
-            }
+        }
+        case 0x76: { // ROR ZP,X
+            uint16_t addr = zero_page_x(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, ror(cpu, value));
             cycles = 6;
             break;
-        case 0x6e: // ROR absolute
-            {
-                uint16_t addr = absolute(cpu, bus);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, ror(cpu, value));
-            }
+        }
+        case 0x6e: { // ROR absolute
+            uint16_t addr = absolute(cpu, bus);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, ror(cpu, value));
             cycles = 6;
             break;
-        case 0x7e: // ROR absolute,X
-            {
-                uint16_t addr = absolute_x(cpu, bus, NULL);
-                uint8_t value = bus_read(bus, addr);
-                bus_write(bus, addr, ror(cpu, value));
-            }
+        }
+        case 0x7e: { // ROR absolute,X
+            uint16_t addr = absolute_x(cpu, bus, NULL);
+            uint8_t value = bus_read(bus, addr);
+            bus_write(bus, addr, ror(cpu, value));
             cycles = 7;
             break;
-        case 0x40: // RTI
-            cpu->p = (bus_read(bus, STACK_BASE + ++cpu->sp) & ~FLAG_B) | FLAG_UNUSED;
+        }
+        case 0x40: { // RTI
+            uint8_t status = bus_read(bus, STACK_BASE + ++cpu->sp);
+            uint8_t lo = bus_read(bus, STACK_BASE + ++cpu->sp);
+            uint8_t hi = bus_read(bus, STACK_BASE + ++cpu->sp);
 
-            uint8_t rti_lo = bus_read(bus, STACK_BASE + ++cpu->sp);
-            uint8_t rti_hi = bus_read(bus, STACK_BASE + ++cpu->sp);
+            cpu->p = (status & ~FLAG_B) | FLAG_UNUSED;
+            cpu->pc = (uint16_t)(lo | ((uint16_t)hi << 8));
 
-            cpu->pc = (uint16_t) rti_lo | ((uint16_t) rti_hi << 8);
             cycles = 6;
             break;
+        }
         case 0x60: // RTS
             uint8_t rts_lo = bus_read(bus, STACK_BASE + ++cpu->sp);
             uint8_t rts_hi = bus_read(bus, STACK_BASE + ++cpu->sp);
@@ -1061,35 +1087,35 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             cpu->pc = ((uint16_t) rts_lo | ((uint16_t) rts_hi << 8)) + 1;
             cycles = 6;
             break;
-        case 0xE9: // SBC immediate
+        case 0xe9: // SBC immediate
             sbc(cpu, bus_read(bus, cpu->pc++));
             cycles = 2;
             break;
-        case 0xE5: // SBC ZP
+        case 0xe5: // SBC ZP
             sbc(cpu, bus_read(bus, zero_page(cpu, bus)));
             cycles = 3;
             break;
-        case 0xF5: // SBC ZP,X
+        case 0xf5: // SBC ZP,X
             sbc(cpu, bus_read(bus, zero_page_x(cpu, bus)));
             cycles = 4;
             break;
-        case 0xED: // SBC absolute
+        case 0xed: // SBC absolute
             sbc(cpu, bus_read(bus, absolute(cpu, bus)));
             cycles = 4;
             break;
-        case 0xFD: // SBC absolute,X
+        case 0xfd: // SBC absolute,X
             sbc(cpu, bus_read(bus, absolute_x(cpu, bus, &crossed)));
             cycles = 4 + (crossed ? 1 : 0);
             break;
-        case 0xF9: // SBC absolute,Y
+        case 0xf9: // SBC absolute,Y
             sbc(cpu, bus_read(bus, absolute_y(cpu, bus, &crossed)));
             cycles = 4 + (crossed ? 1 : 0);
             break;
-        case 0xE1: // SBC (indirect,X)
+        case 0xe1: // SBC (indirect,X)
             sbc(cpu, bus_read(bus, indexed_indirect(cpu, bus)));
             cycles = 6;
             break;
-        case 0xF1: // SBC (indirect),Y
+        case 0xf1: // SBC (indirect),Y
             sbc(cpu, bus_read(bus, indirect_indexed(cpu, bus, &crossed)));
             cycles = 5 + (crossed ? 1 : 0);
             break;
@@ -1097,7 +1123,7 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             cpu->p |= FLAG_C;
             cycles = 2;
             break;
-        case 0xF8: // SED
+        case 0xf8: // SED
             cpu->p |= FLAG_D;
             cycles = 2;
             break;
@@ -1113,11 +1139,11 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             bus_write(bus, zero_page_x(cpu, bus), cpu->a);
             cycles = 4;
             break;
-        case 0x8D: // STA absolute
+        case 0x8d: // STA absolute
             bus_write(bus, absolute(cpu, bus), cpu->a);
             cycles = 4;
             break;
-        case 0x9D: // STA absolute,X
+        case 0x9d: // STA absolute,X
             bus_write(bus, absolute_x(cpu, bus, NULL), cpu->a);
             cycles = 5;
             break;
@@ -1141,7 +1167,7 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             bus_write(bus, zero_page_y(cpu, bus), cpu->x);
             cycles = 4;
             break;
-        case 0x8E: // STX absolute
+        case 0x8e: // STX absolute
             bus_write(bus, absolute(cpu, bus), cpu->x);
             cycles = 4;
             break;
@@ -1153,35 +1179,35 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             bus_write(bus, zero_page_x(cpu, bus), cpu->y);
             cycles = 4;
             break;
-        case 0x8C: // STY absolute
+        case 0x8c: // STY absolute
             bus_write(bus, absolute(cpu, bus), cpu->y);
             cycles = 4;
             break;
-        case 0xAA: // TAX
+        case 0xaa: // TAX
             cpu->x = cpu->a;
             SET_ZERO_FLAG(cpu->x);
             SET_NEGATIVE_FLAG(cpu->x);
             cycles = 2;
             break;
-        case 0xA8: // TAY
+        case 0xa8: // TAY
             cpu->y = cpu->a;
             SET_ZERO_FLAG(cpu->y);
             SET_NEGATIVE_FLAG(cpu->y);
             cycles = 2;
             break;
-        case 0xBA: // TSX
+        case 0xba: // TSX
             cpu->x = cpu->sp;
             SET_ZERO_FLAG(cpu->x);
             SET_NEGATIVE_FLAG(cpu->x);
             cycles = 2;
             break;
-        case 0x8A: // TXA
+        case 0x8a: // TXA
             cpu->a = cpu->x;
             SET_ZERO_FLAG(cpu->a);
             SET_NEGATIVE_FLAG(cpu->a);
             cycles = 2;
             break;
-        case 0x9A: // TXS
+        case 0x9a: // TXS
             cpu->sp = cpu->x;
             cycles = 2;
             break;
@@ -1192,7 +1218,7 @@ size_t cpu_run_instruction(struct cpu* cpu, struct bus* bus) {
             cycles = 2;
             break;
         default:
-            errx(EXIT_FAILURE, "unknown opcode: 0x%02x", opcode);
+            errx(EXIT_FAILURE, "unknown opcode 0x%02x at PC $%04x", opcode, opcode_addr);
     }
 
     return cycles;

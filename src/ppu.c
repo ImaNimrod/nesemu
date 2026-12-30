@@ -4,31 +4,26 @@
 #include "ppu.h"
 
 static const uint32_t NES_PALETTE[64] = {
-    0x666666FF, 0x002A88FF, 0x1412A7FF, 0x3B00A4FF,
-    0x5C007EFF, 0x6E0040FF, 0x6C0700FF, 0x561D00FF,
-    0x333500FF, 0x0B4800FF, 0x005200FF, 0x004F08FF,
-    0x00404DFF, 0x000000FF, 0x000000FF, 0x000000FF,
+    0x666666ff, 0x002a88ff, 0x1412a7ff, 0x3b00a4ff,
+    0x5c007eff, 0x6e0040ff, 0x6c0700ff, 0x561d00ff,
+    0x333500ff, 0x0b4800ff, 0x005200ff, 0x004f08ff,
+    0x00404dff, 0x000000ff, 0x000000ff, 0x000000ff,
 
-    0xADADADFF, 0x155FD9FF, 0x4240FFFF, 0x7527FEFF,
-    0xA01ACCFF, 0xB71E7CFF, 0xB52D00FF, 0x994F00FF,
-    0x6B6D00FF, 0x218900FF, 0x009A00FF, 0x00973BFF,
-    0x00878FFF, 0x000000FF, 0x000000FF, 0x000000FF,
+    0xadadadff, 0x155fd9ff, 0x4240ffff, 0x7527feff,
+    0xa01accff, 0xb71e7cff, 0xb52d00ff, 0x994f00ff,
+    0x6b6d00ff, 0x218900ff, 0x009a00ff, 0x00973bff,
+    0x00878fff, 0x000000ff, 0x000000ff, 0x000000ff,
 
-    0xFFFEFFFF, 0x64B0FFFF, 0x9290FFFF, 0xC46CFFFF,
-    0xF360FFFF, 0xF568B1FF, 0xF57B59FF, 0xEA9E22FF,
-    0xB6B400FF, 0x69D84FFF, 0x52E252FF, 0x5AE2B9FF,
-    0x4FE3FFFF, 0x4F4F4FFF, 0x000000FF, 0x000000FF,
+    0xfffeffff, 0x64b0ffff, 0x9290ffff, 0xc46cffff,
+    0xf360ffff, 0xf568b1ff, 0xf57b59ff, 0xea9e22ff,
+    0xb6b400ff, 0x69d84fff, 0x52e252ff, 0x5ae2b9ff,
+    0x4fe3ffff, 0x4f4f4fff, 0x000000ff, 0x000000ff,
 
-    0xFFFEFFFF, 0xC0DFFFFF, 0xD0CFFFFF,  0xE8B7FFFF,
-    0xF3B3FFFF, 0xF3B3DFFF, 0xF3B3B3FF, 0xEBC39FFF,
-    0xD8D88FFF, 0xB7E49FFF, 0xA8E8A8FF, 0xA8E8C8FF,
-    0xA8E8FFFF, 0xA8A8A8FF, 0x000000FF, 0x000000FF
+    0xfffeffff, 0xc0dfffff, 0xd0cfffff,  0xe8b7ffff,
+    0xf3b3ffff, 0xf3b3dfff, 0xf3b3b3ff, 0xebc39fff,
+    0xd8d88fff, 0xb7e49fff, 0xa8e8a8ff, 0xa8e8c8ff,
+    0xa8e8ffff, 0xa8a8a8ff, 0x000000ff, 0x000000ff
 };
-
-static uint8_t chr_read(struct ppu* ppu, uint16_t addr) {
-    addr &= 0x1fff;
-    return ppu->mapper->chr_read(ppu->mapper, addr);   // ADD to mapper interface;
-}                                                       // fallback impl: chr_rom[addr]
 
 static uint16_t nametable_addr(struct ppu* ppu, uint16_t addr) {
     uint16_t offset = (addr - 0x2000) & 0x0fff;
@@ -36,7 +31,9 @@ static uint16_t nametable_addr(struct ppu* ppu, uint16_t addr) {
 
     offset &= 0x03ff;
 
-    if (ppu->mapper->mirroring == MIRROR_VERTICAL) {
+    if (ppu->mapper->mirroring == MIRROR_4WAY) {
+        return (table << 10) | offset;
+    } else if (ppu->mapper->mirroring == MIRROR_VERTICAL) {
         table &= 1;
     } else if (ppu->mapper->mirroring == MIRROR_HORIZONTAL) {
         table >>= 1;
@@ -45,27 +42,29 @@ static uint16_t nametable_addr(struct ppu* ppu, uint16_t addr) {
     return (table << 10) | offset;
 }
 
+static uint8_t palette_index(uint16_t addr) {
+    uint8_t index = addr & 0x1f;
+    if ((index & 0x13) == 0x10) {
+        index &= 0x0f;
+    }
+    if ((index & 0x03) == 0) {
+        index = 0;
+    }
+    return index;
+}
+
 static uint8_t ppu_read(struct ppu* ppu, uint16_t addr) {
     addr &= 0x3fff;
+    if (addr >= 0x3000 && addr <= 0x3eff) {
+        addr -= 0x1000;
+    }
 
     if (addr <= 0x1fff) {
-        return ppu->mapper->chr_rom[addr];
+        return mapper_chr_read(ppu->mapper, addr);
     } else if (addr <= 0x2fff) {
         return ppu->name_table[nametable_addr(ppu, addr)];
     } else if (addr >= 0x3f00 && addr <= 0x3fff) {
-        addr &= 0x001f;
-
-        if (addr == 0x0010) {
-            addr = 0x0000;
-        } else if (addr == 0x0014) {
-            addr = 0x0004;
-        } else if (addr == 0x0018) {
-            addr = 0x0008;
-        } else if (addr == 0x001c) {
-            addr = 0x000c;
-        }
-
-        return ppu->palette_table[addr];
+        return ppu->palette_table[palette_index(addr)];
     } else {
         warnx("weird unimplemented PPU read from 0x%04x", addr);
         return 0;
@@ -74,25 +73,16 @@ static uint8_t ppu_read(struct ppu* ppu, uint16_t addr) {
 
 static void ppu_write(struct ppu* ppu, uint16_t addr, uint8_t data) {
     addr &= 0x3fff;
+    if (addr >= 0x3000 && addr <= 0x3eff) {
+        addr -= 0x1000;
+    }
 
     if (addr <= 0x1fff) {
-        warnx("invalid write to PPU CHR ROM");
+        mapper_chr_write(ppu->mapper, addr, data);
     } else if (addr <= 0x2fff) {
         ppu->name_table[nametable_addr(ppu, addr)] = data;
     } else if (addr >= 0x3f00 && addr <= 0x3fff) {
-        addr &= 0x001f;
-
-        if (addr == 0x0010) {
-            addr = 0x0000;
-        } else if (addr == 0x0014) {
-            addr = 0x0004;
-        } else if (addr == 0x0018) {
-            addr = 0x0008;
-        } else if (addr == 0x001c) {
-            addr = 0x000c;
-        }
-
-        ppu->palette_table[addr] = data;
+        ppu->palette_table[palette_index(addr)] = data & 0x3f;
     } else {
         warnx("weird unimplemented PPU write to 0x%04x", addr);
     }
@@ -129,23 +119,21 @@ static void copy_vertical(struct ppu* ppu) {     /* pre-render, dots 280-304 */
 }
 
 static void fetch_tile(struct ppu* ppu) {
-    /* nametable byte (uses current v) */
     ppu->bg_nt_latch = ppu_read(ppu, 0x2000 | (ppu->v & 0x0fff));
 
-    /* attribute byte + quadrant select */
     uint16_t aa = 0x23c0 | (ppu->v & 0x0c00) | ((ppu->v >> 4) & 0x38) | ((ppu->v >> 2) & 0x07);
     uint8_t attr = ppu_read(ppu, aa);
-    uint8_t shift = ((ppu->v >> 4) & 4) | (ppu->v & 2);   /* coarse y bit1, x bit1 */
-    uint8_t pal = (ppu_read(ppu, aa) >> shift) & 3;
+
+    uint8_t shift = ((ppu->v >> 4) & 4) | (ppu->v & 2);
+    uint8_t pal = (attr >> shift) & 3;
+
     ppu->bg_alo_latch = (pal & 1) ? 0xff : 0x00;
     ppu->bg_ahi_latch = (pal & 2) ? 0xff : 0x00;
 
-    /* pattern planes */
-    uint16_t tile = ((ppu->ctrl & 0x10) ? 0x1000 : 0x0000)
-                  | ((uint16_t) ppu->bg_nt_latch << 4)
-                  | ((ppu->v >> 12) & 7);
-    ppu->bg_alo_latch = chr_read(ppu, tile);
-    ppu->bg_ahi_latch = chr_read(ppu, tile + 8);
+    uint16_t tile = ((ppu->ctrl & 0x10) ? 0x1000 : 0x0000) | ((uint16_t)ppu->bg_nt_latch << 4) | ((ppu->v >> 12) & 7);
+
+    ppu->bg_lo_latch = mapper_chr_read(ppu->mapper, tile);
+    ppu->bg_hi_latch = mapper_chr_read(ppu->mapper, tile + 8);
 }
 
 static void reload_shifters(struct ppu* ppu) {
@@ -163,8 +151,14 @@ static void eval_and_load_sprites(struct ppu* ppu, int line) {
 
     for (int i = 0; i < 64; i++) {
         const uint8_t* o = &ppu->oam_data[i * 4];
-        int row = line - o[0];
-        if (row < 0 || row >= height) continue;
+
+        int row = line - (int) o[0] - 1;
+        if (row < 0) {
+            row += 256;
+        }
+        if (row >= height) {
+            continue;
+        }
 
         if (ppu->sprite_count == 8) {
             ppu->status |= PPUSTATUS_OVERFLOW;
@@ -186,19 +180,16 @@ static void eval_and_load_sprites(struct ppu* ppu, int line) {
         }
 
         uint16_t base = tall ? ((uint16_t)(o[1] & 1) << 12)
-                             : ((o[2] & 0x80) ? 0x1000 : 0x0000);
+                             : ((ppu->ctrl & PPUCTRL_SPRITE_TABLE) ? 0x1000 : 0x0000);
         uint16_t addr = base + tile_i * 16 + y;
 
-        s->lo = chr_read(ppu, addr);
-        s->hi = chr_read(ppu, addr + 8);
+        s->lo = mapper_chr_read(ppu->mapper, addr);
+        s->hi = mapper_chr_read(ppu->mapper, addr + 8);
     }
 }
 
-
-
 static void emit_pixel(struct ppu* ppu) {
     int x = ppu->cycle - 1;
-    uint16_t sel = 0x8000 >> ppu->x;                     /* fine x selects the bit */
 
     uint8_t bg_col = ((ppu->bg_lo_shift & (0x8000 >> ppu->x)) ? 1 : 0)
                    | ((ppu->bg_hi_shift & (0x8000 >> ppu->x)) ? 2 : 0);
@@ -208,25 +199,28 @@ static void emit_pixel(struct ppu* ppu) {
     bool show_bg   = ppu->mask & MASK_BG;
     bool show_spr  = ppu->mask & MASK_SPRITES;
     if (!(ppu->mask & (MASK_BG | MASK_SPRITES))) bg_col = bg_pal = 0;
-    if (x < 8) {                                          /* left-edge clipping */
-        if (!(ppu->mask & MASK_SHOW_BG_L))   bg_col = bg_pal = 0;
-        if (!(ppu->mask & MASK_SHOW_SPR))  { /* sprites clipped below */ }
+    if (x < 8 && !(ppu->mask & MASK_SHOW_BG_L)) {
+        bg_col = bg_pal = 0;
     }
 
     /* topmost opaque sprite wins; iterate backwards, overwrite on opaque */
     uint8_t sp_col = 0, sp_pal = 0;
-    bool sp_front = false, sp_zero = false;
-    if (show_spr && !(ppu->mask & MASK_SHOW_SPR && x < 8)) {
-        for (int i = ppu->sprite_count; i-- > 0;) {
+    bool sp_front = false;
+    bool sprite_zero_opaque = false;
+    if (show_spr && (x >= 8 || (ppu->mask & MASK_SHOW_SPR))) {
+        for (uint8_t i = 0; i < ppu->sprite_count; i++) {
             struct sprite_unit* s = &ppu->sprites[i];
             int dx = x - s->x;
             if (dx < 0 || dx > 7) continue;
-            if (s->attr & 0x40) dx = 7 - dx;              /* horizontal flip */
+            if (s->attr & 0x40) dx = 7 - dx;
             uint8_t c = ((s->lo >> (7 - dx)) & 1) | (((s->hi >> (7 - dx)) & 1) << 1);
-            if (c) {
-                sp_col = c; sp_pal = s->attr & 3;
+            if (s->is_sprite0 && c != 0) {
+                sprite_zero_opaque = true;
+            }
+            if (c != 0 && sp_col == 0) {
+                sp_col = c;
+                sp_pal = s->attr & 3;
                 sp_front = s->attr & 0x20;
-                sp_zero = s->is_sprite0;
             }
         }
     }
@@ -234,7 +228,7 @@ static void emit_pixel(struct ppu* ppu) {
     bool bg_opaque = show_bg && bg_col != 0;
     bool sp_opaque = show_spr && sp_col != 0;
 
-    if (sp_zero && sp_opaque && bg_opaque && x != 255) {
+    if (sprite_zero_opaque && bg_opaque && x != 255) {
         ppu->status |= PPUSTATUS_SPRITE0;
     }
 
@@ -265,7 +259,7 @@ void ppu_tick(struct ppu* ppu) {
         ppu->status &= ~(PPUSTATUS_VBLANK | PPUSTATUS_SPRITE0 | PPUSTATUS_OVERFLOW);
     }
 
-    if (visible && ppu->cycle >= 1 && ppu->cycle <= 256 && rendering) {
+    if (visible && ppu->cycle >= 1 && ppu->cycle <= 256) {
         emit_pixel(ppu);
     }
 
@@ -293,7 +287,12 @@ void ppu_tick(struct ppu* ppu) {
         if (ppu->ctrl & PPUCTRL_NMI) ppu->nmi = true;
     }
 
-    if (++ppu->cycle >= 341) {
+    bool skip_odd_frame_dot = pre_render && ppu->cycle == 339 &&
+                              (ppu->frame & 1) && rendering;
+    if (skip_odd_frame_dot) {
+        ppu->cycle = 0;
+        ppu->scanline = 0;
+    } else if (++ppu->cycle >= 341) {
         ppu->cycle = 0;
         ppu->scanline++;
         if (ppu->scanline > 260) {            /* 261 == pre-render, wraps to -1 */
@@ -313,16 +312,18 @@ void ppu_init(struct ppu* ppu, struct mapper* mapper) {
 }
 
 uint8_t ppu_read_status(struct ppu* ppu) {
-    uint8_t status = ppu->status;
+    uint8_t status = (ppu->status & 0xe0) | (ppu->io_bus & 0x1f);
 
     ppu->status &= ~PPUSTATUS_VBLANK;
     ppu->w = false;
+    ppu->io_bus = status;
 
     return status;
 }
 
 uint8_t ppu_read_oamdata(struct ppu* ppu) {
-    return ppu->oam_data[ppu->oam_addr];
+    ppu->io_bus = ppu->oam_data[ppu->oam_addr];
+    return ppu->io_bus;
 }
 
 uint8_t ppu_read_data(struct ppu* ppu) {
@@ -333,12 +334,13 @@ uint8_t ppu_read_data(struct ppu* ppu) {
         result = ppu->data_buffer;
         ppu->data_buffer = ppu_read(ppu, addr);
     } else {
-        result = ppu_read(ppu, addr);
+        result = (ppu_read(ppu, addr) & 0x3f) | (ppu->io_bus & 0xc0);
         ppu->data_buffer = ppu_read(ppu, addr - 0x1000);
     }
 
     ppu->v += (ppu->ctrl & 0x04) ? 32 : 1;
     ppu->v &= 0x3fff;
+    ppu->io_bus = result;
 
     return result;
 }
@@ -348,6 +350,7 @@ void ppu_write_ctrl(struct ppu* ppu, uint8_t data) {
     bool new_nmi = data & PPUCTRL_NMI;
 
     ppu->ctrl = data;
+    ppu->io_bus = data;
 
     ppu->t &= ~(uint16_t)0x0c00;
     ppu->t |= (uint16_t)(data & 0x03) << 10;
@@ -359,17 +362,21 @@ void ppu_write_ctrl(struct ppu* ppu, uint8_t data) {
 
 void ppu_write_mask(struct ppu* ppu, uint8_t data) {
     ppu->mask = data;
+    ppu->io_bus = data;
 }
 
 void ppu_write_oamaddr(struct ppu* ppu, uint8_t data) {
     ppu->oam_addr = data;
+    ppu->io_bus = data;
 }
 
 void ppu_write_oamdata(struct ppu* ppu, uint8_t data) {
     ppu->oam_data[ppu->oam_addr++] = data;
+    ppu->io_bus = data;
 }
 
 void ppu_write_scroll(struct ppu* ppu, uint8_t data) {
+    ppu->io_bus = data;
     if (!ppu->w) {
         ppu->t &= ~0x001f;
         ppu->t |= data >> 3;
@@ -388,6 +395,7 @@ void ppu_write_scroll(struct ppu* ppu, uint8_t data) {
 }
 
 void ppu_write_addr(struct ppu* ppu, uint8_t data) {
+    ppu->io_bus = data;
     if (!ppu->w) {
         ppu->t &= 0x00ff;
         ppu->t |= ((uint16_t)(data & 0x3f) << 8);
@@ -404,6 +412,7 @@ void ppu_write_addr(struct ppu* ppu, uint8_t data) {
 }
 
 void ppu_write_data(struct ppu* ppu, uint8_t data) {
+    ppu->io_bus = data;
     ppu_write(ppu, ppu->v, data);
 
     ppu->v += (ppu->ctrl & 0x04) ? 32 : 1;

@@ -1,6 +1,11 @@
 CC		:= cc
-CFLAGS	:= -O2 -Wall -Wextra -pedantic -std=c23 \
-		   $(shell pkg-config --cflags sdl3)
+CFLAGS	:= -O2 -std=c23 \
+		   -Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wundef -Wswitch \
+		   -ffunction-sections -fdata-sections
+
+CFLAGS += $(shell pkg-config --cflags sdl3)
+
+LDFLAGS := -Wl,--gc-sections
 
 LIBS := $(shell pkg-config --libs sdl3)
 
@@ -22,4 +27,4 @@ build/%.o: src/%.c
 -include $(DEP)
 
 clean:
-	@rm -rf build $(TARGET)
+	@rm -rf build nes

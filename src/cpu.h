@@ -1,7 +1,6 @@
 #ifndef _CPU_H
 #define _CPU_H
 
-#include <stddef.h>
 #include <stdint.h>
 
 #include "bus.h"

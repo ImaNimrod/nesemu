@@ -17,6 +17,30 @@ static void run_cpu_cycles(struct cpu* cpu, struct bus* bus, size_t cycles) {
         bus_tick(bus);
         bus_tick(bus);
         bus_tick(bus);
+        bus->cpu_cycles++;
+    }
+
+    if (bus->dma_pending) {
+        uint16_t base = (uint16_t)bus->dma_page << 8;
+        size_t stall_cycles = 1 + (bus->cpu_cycles & 1);
+        bus->dma_pending = false;
+
+        for (size_t i = 0; i < stall_cycles; i++) {
+            bus_tick(bus);
+            bus_tick(bus);
+            bus_tick(bus);
+            bus->cpu_cycles++;
+        }
+
+        for (uint16_t i = 0; i < 256; i++) {
+            ppu_write_oamdata(&bus->ppu, bus_read(bus, base + i));
+            for (int cycle = 0; cycle < 2; cycle++) {
+                bus_tick(bus);
+                bus_tick(bus);
+                bus_tick(bus);
+                bus->cpu_cycles++;
+            }
+        }
     }
 
     if (bus->ppu.nmi) {

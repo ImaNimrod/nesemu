@@ -13,10 +13,9 @@ uint8_t input_read(struct input* input) {
         return input->state & 1;
     }
 
-    uint8_t result = input->shift & (1 << 0);
+    uint8_t result = input->shift & 1;
 
-    input->shift >>= 1;
-    input->shift |= (1 << 7);
+    input->shift = (input->shift >> 1) | (1 << 7);
 
     return result;
 }

@@ -1,4 +1,3 @@
-#include <assert.h>
 #include <err.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6,12 +5,9 @@
 #include "bus.h"
 
 void bus_init(struct bus* bus, struct mapper* mapper) {
-    memset(bus->ram, 0, RAM_SIZE);
+    memset(bus, 0, sizeof(*bus));
 
     bus->mapper = mapper;
-
-    memset(&bus->input1, 0, sizeof(struct input));
-    memset(&bus->input2, 0, sizeof(struct input));
 
     ppu_init(&bus->ppu, mapper);
 }
@@ -26,32 +22,22 @@ uint8_t bus_read(struct bus* bus, uint16_t addr) {
     } else if (addr < 0x4000) {
         switch (addr & 0x07) {
             case 0:
-                warnx("invalid read of PPUCTRL register");
-                return 0;
             case 1:
-                warnx("invalid read of PPUMASK register");
-                return 0;
+            case 3:
+            case 5:
+            case 6:
+                return bus->ppu.io_bus;
             case 2:
                 return ppu_read_status(&bus->ppu);
-            case 3:
-                warnx("invalid read of OAMADDR register");
-                return 0;
             case 4:
                 return ppu_read_oamdata(&bus->ppu);
-            case 5:
-                warnx("invalid read of PPUSCROLL register");
-                return 0;
-            case 6:
-                warnx("invalid read of PPUADDR register");
-                return 0;
             case 7:
                 return ppu_read_data(&bus->ppu);
             default:
                 __builtin_unreachable();
         }
     } else if (addr == 0x4014) {
-        warnx("invalid read of OAMDMA register");
-        return 0;
+        return bus->ppu.io_bus;
     } else if (addr == 0x4016) {
         return input_read(&bus->input1);
     } else if (addr == 0x4017) {
@@ -68,6 +54,7 @@ void bus_write(struct bus* bus, uint16_t addr, uint8_t data) {
         bus->ram[addr & (RAM_SIZE - 1)] = data;
         return;
     } else if (addr < 0x4000) {
+        bus->ppu.io_bus = data;
         switch (addr & 0x07) {
             case 0:
                 ppu_write_ctrl(&bus->ppu, data);
@@ -97,7 +84,8 @@ void bus_write(struct bus* bus, uint16_t addr, uint8_t data) {
                 __builtin_unreachable();
         }
     } else if (addr == 0x4014) {
-        // ppu_write_oamdma()
+        bus->dma_page = data;
+        bus->dma_pending = true;
     } else if (addr == 0x4016) {
         input_write(&bus->input1, data);
         input_write(&bus->input2, data);
